@@ -10,6 +10,5 @@ npm run dev     # http://localhost:5173
 npm test        # engine unit tests
 ```
 
-See **INTERVIEW_GUIDE.md** for the pitch, demo script and Q&A.
 
 Scores are estimates from a transparent model, not official bureau scores.
