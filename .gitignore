@@ -4,3 +4,6 @@ dist
 .vercel
 .claude
 INTERVIEW_GUIDE.md
+prep/
+.data
+.env*

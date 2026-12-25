@@ -1,14 +1,16 @@
 import React, { useMemo, useState } from 'react';
-import { computeScore, isActiveCard } from '../engine/scoring.js';
-import { ageProfile } from '../engine/projection.js';
+import { isActiveCard } from '../engine/scoring.js';
+import { MONTHLY_SHARE } from '../engine/projection.js';
+import { oldestCard as findOldestCard, simulate } from '../engine/simulate.js';
 import { optimizePayments, applyPayments } from '../engine/optimizer.js';
 import { ScoreGauge } from './Charts.jsx';
-import { inr, pct, signed } from '../utils/format.js';
+import { pointRange } from '../engine/range.js';
+import { inr, pct, rangeText, signed } from '../utils/format.js';
 
 export default function Simulator({ profile, result }) {
   const cards = profile.accounts.filter(isActiveCard);
   const totalBalance = cards.reduce((s, c) => s + c.balance, 0);
-  const oldestCard = [...cards].sort((a, b) => b.ageMonths - a.ageMonths)[0];
+  const oldestCard = findOldestCard(profile);
 
   const [pay, setPay] = useState(0);
   const [missed, setMissed] = useState(0);
@@ -18,29 +20,11 @@ export default function Simulator({ profile, result }) {
   const [months, setMonths] = useState(0);
   const [autopay, setAutopay] = useState(!!profile.habits?.autopay);
 
-  const sim = useMemo(() => {
-    let p = structuredClone(profile);
-    p.habits = { ...(p.habits || {}), autopay };
-    if (pay > 0) p = applyPayments(p, optimizePayments(p, pay).allocations);
-    if (missed > 0) {
-      const target = p.accounts.find((a) => a.status === 'active');
-      if (target) target.late12m = (target.late12m || 0) + missed;
-    }
-    p.inquiries6m = (p.inquiries6m || 0) + apps + (newLoan ? 1 : 0);
-    if (closeOldest && oldestCard) {
-      p.accounts = p.accounts.map((a) => (a.id === oldestCard.id ? { ...a, status: 'closed', balance: 0 } : a));
-    }
-    if (newLoan) {
-      p.accounts.push({
-        id: 'sim-loan', type: 'personal_loan', lender: 'New personal loan', limit: 200000, balance: 200000,
-        apr: 16, ageMonths: 0, late12m: 0, lateOlder: 0, status: 'active', overdue: 0, dueDay: 5,
-      });
-    }
-    p = ageProfile(p, months);
-    return computeScore(p);
-  }, [profile, pay, missed, apps, closeOldest, newLoan, months, autopay, oldestCard]);
+  const sim = useMemo(
+    () => simulate(profile, { pay, missed, apps, closeOldest, newLoan, months, autopay }),
+    [profile, pay, missed, apps, closeOldest, newLoan, months, autopay],
+  );
 
-  const delta = sim.score != null && result.score != null ? sim.score - result.score : null;
   const reset = () => {
     setPay(0); setMissed(0); setApps(0); setCloseOldest(false); setNewLoan(false); setMonths(0);
     setAutopay(!!profile.habits?.autopay);
@@ -81,24 +65,25 @@ export default function Simulator({ profile, result }) {
             <Toggle checked={autopay} onChange={setAutopay} label="Autopay on (no new missed payments)" />
             <Toggle checked={newLoan} onChange={setNewLoan} label="Take a ₹2,00,000 personal loan" />
             <Toggle checked={closeOldest} onChange={setCloseOldest} disabled={!oldestCard}
-              label={oldestCard ? `Close my oldest card (${oldestCard.lender})` : 'Close my oldest card (no card)'} />
+              label={!oldestCard ? 'Close my oldest card (no card)' : `${oldestCard.balance > 0 ? `Pay off ${inr(oldestCard.balance)} and close` : 'Close'} my oldest card (${oldestCard.lender})`} />
           </div>
         </div>
 
         <div className="card sim-result">
           <ScoreGauge score={sim.score} label="Simulated score" />
           <div className="sim-delta">
-            {delta == null ? (
+            {!sim.range ? (
               <span className="muted">No score yet in this scenario</span>
             ) : (
-              <span className={delta > 0 ? 'up' : delta < 0 ? 'down' : 'muted'}>
-                {delta === 0 ? 'No change' : `${signed(delta)} points`} vs today ({result.score})
+              <span className={sim.range.low + sim.range.high > 0 ? 'up' : sim.range.low + sim.range.high < 0 ? 'down' : 'muted'}>
+                {rangeText(sim.range)}{sim.range.low || sim.range.high ? ' points' : ''} {sim.paidToClose ? `vs paying the same ${inr(sim.paidToClose)} and keeping the card open (${sim.before.score})` : `vs today (${result.score})`}
               </span>
             )}
           </div>
+          <p className="muted tiny">Points by factor, using our own weights</p>
           <div className="factor-deltas">
             {sim.factors.map((f) => {
-              const before = result.factors.find((x) => x.key === f.key);
+              const before = sim.before.factors.find((x) => x.key === f.key);
               const d = before ? Math.round(f.points - before.points) : 0;
               return (
                 <div key={f.key} className="fd-row">
@@ -119,9 +104,10 @@ export default function Simulator({ profile, result }) {
 function Optimizer({ profile }) {
   const cards = profile.accounts.filter(isActiveCard);
   const totalBalance = cards.reduce((s, c) => s + c.balance, 0);
-  const suggested = Math.max(5000, Math.round((profile.monthlyIncome || 50000) * 0.2 / 1000) * 1000);
+  const suggested = Math.max(5000, Math.round((profile.monthlyIncome || 50000) * MONTHLY_SHARE / 1000) * 1000);
   const [budget, setBudget] = useState(Math.min(suggested, totalBalance || suggested));
   const res = useMemo(() => optimizePayments(profile, budget), [profile, budget]);
+  const gain = useMemo(() => pointRange(profile, applyPayments(profile, res.allocations)), [profile, res]);
 
   if (!cards.length) return null;
   return (
@@ -164,7 +150,7 @@ function Optimizer({ profile }) {
         </table>
       </div>
       <div className="opt-summary">
-        <div><span className="muted small">Score after next statement</span><b>{res.scoreBefore} → {res.scoreAfter} <span className="up">({signed(res.scoreAfter - res.scoreBefore)})</span></b></div>
+        <div><span className="muted small">Score change after next statement</span><b>{gain ? <span className="up">{rangeText(gain)}{gain.high ? ' points' : ''}</span> : 'No score yet'}</b></div>
         <div><span className="muted small">Interest saved</span><b>{inr(res.interestSavedMonthly)}/month</b></div>
         {res.unused > 0 && <div><span className="muted small">Left over</span><b>{inr(res.unused)} (all cards cleared)</b></div>}
       </div>

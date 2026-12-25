@@ -1,44 +1,33 @@
 import React from 'react';
-import { ACCOUNT_TYPES, STATUSES, isRevolving } from '../engine/scoring.js';
-import { PERSONAS, blankAccount } from '../data/personas.js';
+import { ACCOUNT_TYPES, STATUSES, computeScore, isRevolving } from '../engine/scoring.js';
+import { blankAccount } from '../data/personas.js';
 
-export default function ProfileEditor({ profile, setProfile, personaKey, choosePersona }) {
-  const update = (patch) => setProfile({ ...profile, ...patch });
+// Edits go into a draft. Nothing changes in the rest of the app until the user saves.
+export default function ProfileEditor({ saved, draft, setDraft, save, busy, isDemo }) {
+  const profile = draft || saved;
+  const update = (patch) => setDraft({ ...profile, ...patch });
   const updateAcct = (id, patch) =>
     update({ accounts: profile.accounts.map((a) => (a.id === id ? { ...a, ...patch } : a)) });
   const remove = (id) => update({ accounts: profile.accounts.filter((a) => a.id !== id) });
   const add = () => update({ accounts: [...profile.accounts, blankAccount(profile.accounts.length)] });
+  const now = computeScore(saved).score ?? 'NH';
+  const next = computeScore(profile).score ?? 'NH';
 
   return (
-    <div className="page">
+    <form className="page" onSubmit={(e) => { e.preventDefault(); save(profile); }}>
       <header className="page-head">
         <div>
           <h1>My credit profile</h1>
           <p className="muted">
-            Pick a demo user or enter your own accounts from your credit report. Everything stays in your browser.
+            {isDemo ? 'Change anything to see what happens. Demo data stays in this browser.' : 'Copy these from your credit report. Never enter your PAN, card or account numbers.'}
           </p>
         </div>
       </header>
 
-      <section className="personas">
-        {PERSONAS.map((p) => (
-          <button key={p.key} className={`card persona ${personaKey === p.key ? 'active' : ''}`} onClick={() => choosePersona(p.key)}>
-            <div className="persona-name">{p.name}</div>
-            <div className="persona-tag">{p.tagline}</div>
-            <div className="muted small">{p.about}</div>
-          </button>
-        ))}
-        <button className={`card persona ${personaKey === 'custom' ? 'active' : ''}`} onClick={() => choosePersona('custom')}>
-          <div className="persona-name">Start blank</div>
-          <div className="persona-tag">Enter my own report</div>
-          <div className="muted small">Add each card and loan from your CIBIL / Experian report.</div>
-        </button>
-      </section>
-
       <section className="card">
         <h2>About you</h2>
         <div className="form-grid">
-          <Field label="Monthly income (₹)" hint="Not part of the score — used to size suggestions">
+          <Field label="Monthly income (₹)" hint="Not part of the score. Used to judge effort and spread payments">
             <input type="number" min="0" value={profile.monthlyIncome || 0} onChange={(e) => update({ monthlyIncome: +e.target.value })} />
           </Field>
           <Field label="Hard enquiries in last 6 months" hint="Each loan / card application you made">
@@ -56,7 +45,7 @@ export default function ProfileEditor({ profile, setProfile, personaKey, chooseP
       <section>
         <div className="section-head">
           <h2>Accounts ({profile.accounts.length})</h2>
-          <button className="btn primary" onClick={add}>+ Add account</button>
+          <button className="btn primary" type="button" onClick={add}>+ Add account</button>
         </div>
         {profile.accounts.length === 0 && (
           <div className="card muted">No accounts yet — that is a “no history” (NH) profile. Add one, or see the plan for building credit from scratch.</div>
@@ -67,8 +56,8 @@ export default function ProfileEditor({ profile, setProfile, personaKey, chooseP
             return (
               <div key={a.id} className="card account">
                 <div className="account-head">
-                  <input className="account-name" value={a.lender} onChange={(e) => updateAcct(a.id, { lender: e.target.value })} />
-                  <button className="icon-btn" onClick={() => remove(a.id)} title="Remove account">✕</button>
+                  <input className="account-name" aria-label="Account name" required maxLength="80" value={a.lender} onChange={(e) => updateAcct(a.id, { lender: e.target.value })} />
+                  <button type="button" className="icon-btn" onClick={() => remove(a.id)} aria-label={`Remove ${a.lender}`}>✕</button>
                 </div>
                 <div className="form-grid compact">
                   <Field label="Type">
@@ -95,7 +84,14 @@ export default function ProfileEditor({ profile, setProfile, personaKey, chooseP
           })}
         </div>
       </section>
-    </div>
+      {draft && (
+        <div className="save-bar">
+          <span>{now === next ? <>Score stays at <b>{now}</b></> : <>Score: <b>{now}</b> → <b>{next}</b></>}</span>
+          <button type="button" className="btn" disabled={busy} onClick={() => setDraft(null)}>Discard</button>
+          <button className="btn primary" disabled={busy}>{busy ? 'Saving…' : 'Save changes'}</button>
+        </div>
+      )}
+    </form>
   );
 }
 

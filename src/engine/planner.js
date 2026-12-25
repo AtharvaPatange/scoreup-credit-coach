@@ -3,14 +3,30 @@
 // the same scoring model rather than guessed.
 
 import { computeScore, isActiveCard, ACCOUNT_TYPES } from './scoring.js';
-import { actionImpact, clone, scoreAt } from './projection.js';
+import { actionImpact, clone, monthlyBudget, profileAt, scoreAt, takeFrom } from './projection.js';
+import { pointRange, scoreRange } from './range.js';
 import { optimizePayments, applyPayments } from './optimizer.js';
+import { closeCard } from './simulate.js';
 
 const inr = (n) => '₹' + Math.round(n).toLocaleString('en-IN');
 const EFFORT = { 1: 'Low effort', 2: 'Medium effort', 3: 'High effort' };
 
+/**
+ * How hard a payment is depends on the person: compare it with one month's income.
+ * Up to 10% is low, up to 50% is medium, more is high. The limits are our own choice.
+ * Without an income we use the usual effort for that step.
+ */
+export function paymentEffort(amount, monthlyIncome, usual) {
+  if (!(monthlyIncome > 0)) return { effort: usual };
+  const share = amount / monthlyIncome;
+  // Paid at the monthly budget. A small remainder does not count as another month.
+  const monthsToPay = Math.max(1, Math.ceil(amount / monthlyBudget({ monthlyIncome }) - 0.1));
+  return { effort: share <= 0.1 ? 1 : share <= 0.5 ? 2 : 3, incomeShare: share, monthsToPay };
+}
+
 export function buildActions(profile) {
   const { metrics } = computeScore(profile);
+  const in6Without = profileAt(profile, [], 6);
   const actions = [];
   const cards = profile.accounts.filter(isActiveCard);
   const util = metrics.utilization;
@@ -38,9 +54,10 @@ export function buildActions(profile) {
         'Ask the lender to confirm the account is "current" and that they will report it to the bureaus.',
         'Keep the payment receipt; check your next bureau report shows 0 overdue.',
       ],
-      effort: 2,
+      ...paymentEffort(a.overdue, profile.monthlyIncome, 2),
       lag: 1,
-      apply: (p) => updateAccount(p, a.id, { overdue: 0 }),
+      payFirst: true,
+      apply: (p, purse) => updateAccount(p, a.id, { overdue: a.overdue - takeFrom(purse, a.overdue) }),
     });
   }
 
@@ -171,8 +188,8 @@ export function buildActions(profile) {
   // 8. Protect the oldest card.
   const oldestCard = [...cards].sort((a, b) => b.ageMonths - a.ageMonths)[0];
   if (oldestCard && cards.length >= 1) {
-    const closed = updateAccount(profile, oldestCard.id, { status: 'closed', balance: 0 });
-    const cost = (computeScore(profile).score || 0) - (computeScore(closed).score || 0);
+    const { keptOpen, closed } = closeCard(profile, oldestCard.id);
+    const cost = (computeScore(keptOpen).score || 0) - (computeScore(closed).score || 0);
     if (cost > 0) {
       actions.push({
         id: 'keep-oldest',
@@ -192,28 +209,34 @@ export function buildActions(profile) {
   }
 
   // Score every action with the simulator and rank it.
-  return actions
+  const scored = actions
     .map((a) => {
       // With no score today, "+N points" is meaningless — report the first score instead.
       const firstScore = scoreAt(profile, [], 6) == null ? scoreAt(profile, [a], 6) : null;
       const impact = firstScore != null ? 0 : actionImpact(profile, a, 6);
-      return { ...a, impact: impact == null ? 0 : Math.max(0, Math.round(impact)), firstScore, effortLabel: EFFORT[a.effort] };
-    })
-    .sort((a, b) => priority(b) - priority(a));
+      // `impact` ranks the steps. People see `impactRange`, because the real weights are private.
+      const impactRange = pointRange(in6Without, profileAt(profile, [a], 6));
+      return { ...a, impact: impact == null ? 0 : Math.max(0, Math.round(impact)), impactRange, firstScore, effortLabel: EFFORT[a.effort] };
+    });
+
+  // A stretch goal includes the step before it, so it is ranked by the extra points it adds.
+  const firstStep = scored.find((a) => a.id === 'paydown-30')?.impact ?? 0;
+  const rank = (a) => priority(a, a.stretch ? a.impact - firstStep : a.impact);
+  return scored.sort((a, b) => rank(b) - rank(a));
 }
 
-// Impact per unit of effort, with protective actions kept visible.
-function priority(a) {
-  const value = a.impact || 0;
-  return value / a.effort + (a.protects ? 5 : 0) + (a.category === 'Start here' ? 1000 : 0);
+// Points per unit of effort, with protective actions kept visible.
+function priority(a, points) {
+  return points / a.effort + (a.protects ? 5 : 0) + (a.category === 'Start here' ? 1000 : 0);
 }
 
 function payDownAction(profile, id, target, amount, title, effort) {
   const plan = optimizePayments(profile, amount);
   const allocations = plan.allocations.filter((x) => x.pay > 0);
+  const size = paymentEffort(amount, profile.monthlyIncome, effort);
   return {
     id,
-    category: 'Quick win',
+    category: size.effort === 3 ? 'Big step' : 'Quick win',
     title,
     amount,
     why: 'Utilization is reported every month, so paying it down is the fastest score boost — usually visible after your next statement.',
@@ -222,16 +245,20 @@ function payDownAction(profile, id, target, amount, title, effort) {
         allocations.map((x) => `${x.lender} ${inr(x.pay)}`).join(', ') +
         '.',
       'Pay before the statement date, not just the due date — the statement balance is what gets reported.',
+      ...(size.monthsToPay > 1
+        ? [`At ${inr(monthlyBudget(profile))} a month (20% of your income) this takes about ${size.monthsToPay} months.` + (size.monthsToPay > 6 ? ' The points shown count only what you can pay in 6 months.' : '')]
+        : []),
       `Bonus: this saves about ${inr(plan.interestSavedMonthly)} a month in interest.`,
     ],
-    effort,
+    ...size,
     lag: 1,
     // Recomputed on the profile it is applied to, so it combines safely with
     // other actions (e.g. a limit increase or the other pay-down target).
-    apply: (p) => {
+    apply: (p, purse) => {
       const m = computeScore(p).metrics;
       const need = Math.ceil((m.totalBalance || 0) - target * (m.totalLimit || 0));
-      return need > 0 ? applyPayments(p, optimizePayments(p, need).allocations) : p;
+      const pay = need > 0 ? takeFrom(purse, need) : 0;
+      return pay > 0 ? applyPayments(p, optimizePayments(p, pay).allocations) : p;
     },
   };
 }
@@ -254,7 +281,8 @@ export function summarizePlan(profile, actions) {
   const in6 = scoreAt(profile, actions, 6);
   const in12 = scoreAt(profile, actions, 12);
   const base6 = scoreAt(profile, [], 6);
-  return { now, in3, in6, in12, base6 };
+  const range = (month) => scoreRange(now, pointRange(profile, profileAt(profile, actions, month)));
+  return { now, in3, in6, in12, base6, in3Range: range(3), in6Range: range(6), in12Range: range(12) };
 }
 
 export { ACCOUNT_TYPES, clone };

@@ -1,29 +1,48 @@
 import React from 'react';
 import { bandFor, fmtAge } from '../engine/scoring.js';
 import { Bar, ScoreGauge, TrendChart, ratingColor } from './Charts.jsx';
-import { pct, signed } from '../utils/format.js';
+import { explainChange } from '../engine/explain.js';
+import { BUREAUS } from '../engine/realScore.js';
+import { gapText, shortDate } from './RealScore.jsx';
+import { pct, rangeText, signed, spanText } from '../utils/format.js';
 
-export default function Dashboard({ result, actions, summary, timeline, persona, profile, go, planActions }) {
+export default function Dashboard({ result, actions, summary, timeline, persona, name, history, profile, go, planActions, real }) {
   const { score, factors, metrics } = result;
   const band = bandFor(score);
   const target = summary.in6;
-  const gain = score != null && target != null ? target - score : null;
   const top = actions.filter((a) => a.impact > 0 || a.firstScore).slice(0, 3);
+  const change = history.length > 1 ? explainChange(history[1].profile, history[0].profile) : null;
   const weakest = [...factors].sort((a, b) => b.maxPoints - b.points - (a.maxPoints - a.points))[0];
 
   return (
     <div className="page">
       <header className="page-head">
         <div>
-          <h1>Hi {persona?.name || 'there'} 👋</h1>
-          <p className="muted">{persona?.about || 'Add your accounts in “My credit profile” to see your estimate.'}</p>
+          <h1>Hi {name}</h1>
+          <p className="muted">{persona?.about || (profile.accounts.length ? 'Here is where your credit stands.' : 'Add your accounts in “My credit profile” to see your estimate.')}</p>
         </div>
       </header>
+
+      {change?.total != null && change.total !== 0 && (
+        <button className={`card change-banner ${change.total < 0 ? 'neg' : 'pos'}`} onClick={() => go('changes')}>
+          <b>{signed(change.total)}</b>
+          <span>{change.headline}</span>
+          <span className="link">See why</span>
+        </button>
+      )}
 
       <section className="grid hero-grid">
         <div className="card hero">
           <ScoreGauge score={score} />
           <p className="band-note">{band.note}</p>
+          {real.latest ? (
+            <div className="real-line">
+              <span>Real {BUREAUS[real.latest.bureau]} score <b>{real.latest.score}</b> on {shortDate(real.latest.asOn)}.{real.latest.gap != null && ` ${gapText(real.latest.gap)}`}</span>
+              <button className="link" onClick={() => go('real')}>See the comparison</button>
+            </div>
+          ) : score != null && (
+            <button className="link" onClick={() => go('real')}>Know your real CIBIL score? Compare it</button>
+          )}
           {score == null && (
             <p className="muted small center">
               {metrics.hasAccounts
@@ -40,12 +59,11 @@ export default function Dashboard({ result, actions, summary, timeline, persona,
               <div className="goal-row">
                 <div className="goal-num">{score ?? 'NH'}</div>
                 <div className="goal-arrow">→</div>
-                <div className="goal-num accent">{target}</div>
-                {gain != null && gain > 0 && <div className="pill green">{signed(gain)} pts</div>}
+                <div className="goal-num accent">{summary.in6Range ? spanText(summary.in6Range) : `~${target}`}</div>
               </div>
               <p className="muted">
                 By following {planActions.length} step{planActions.length === 1 ? '' : 's'} in your plan. If nothing
-                changes you would be at <b>{summary.base6 ?? 'NH'}</b>.
+                changes you would be at about <b>{summary.base6 ?? 'NH'}</b>. The line below shows the middle estimate.
               </p>
             </>
           ) : (
@@ -114,7 +132,7 @@ export default function Dashboard({ result, actions, summary, timeline, persona,
                     {a.category} · {a.effortLabel}
                   </div>
                 </div>
-                <div className="pill green">{a.impact > 0 ? `+${a.impact}` : a.firstScore ? `First score ~${a.firstScore}` : 'Protect'}</div>
+                <div className="pill green">{a.impact > 0 ? rangeText(a.impactRange) : a.firstScore ? `First score ~${a.firstScore}` : 'Protect'}</div>
               </li>
             ))}
           </ol>

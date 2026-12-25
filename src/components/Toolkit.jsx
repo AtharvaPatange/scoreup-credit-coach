@@ -158,7 +158,7 @@ Issue: ${ISSUES[issue]}.
 ${details ? `\nDetails: ${details}\n` : ''}
 I have attached supporting documents (payment receipts / bank statements / No Objection Certificate). I request you to verify this with the lender and correct my report.
 
-As per the RBI framework on credit information, I understand a dispute should be resolved within 30 days of filing.
+As per RBI directions, complaints about credit information should be resolved within 30 calendar days, after which compensation of ₹100 per day applies.
 
 Thank you,
 ${name || '[Your full name]'}
