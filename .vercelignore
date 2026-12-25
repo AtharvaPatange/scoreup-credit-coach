@@ -1,0 +1,8 @@
+# Vercel does not read .gitignore, so local-only files are listed again here.
+.data
+.claude
+.github
+prep
+INTERVIEW_GUIDE.md
+dist
+.env*
