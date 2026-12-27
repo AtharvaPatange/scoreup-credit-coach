@@ -6,7 +6,7 @@ import { FACTORS, SCORE_MAX, SCORE_MIN, clamp, computeScore } from './scoring.js
 export const QUOTED_WEIGHTS = {
   payment: [30, 35],
   utilization: [25, 30],
-  age: [15, 20],
+  age: [15],
   mix: [10],
   inquiries: [10],
 };
